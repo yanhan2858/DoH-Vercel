@@ -1,6 +1,3 @@
-export const CLOUDFLARE_DOH = "https://cloudflare-dns.com/dns-query";
-const CLOUDFLARE_SECURITY_DOH = "https://security.cloudflare-dns.com/dns-query";
-
 export function readPath(env: NodeJS.ProcessEnv): string {
   const path = env.DOH_PATH ?? "/dns-query";
   // Keep the path syntax in sync with vercel.json and reserve the Function namespace.
@@ -32,7 +29,7 @@ export function readUpstreams(env: NodeJS.ProcessEnv) {
   if (fallback !== "true" && fallback !== "false") {
     throw new Error("Invalid ENABLE_FALLBACK");
   }
-  const urls = [httpsUrl(env.UPSTREAM_DOH ?? CLOUDFLARE_DOH)];
-  if (fallback === "true") urls.push(httpsUrl(env.FALLBACK_DOH ?? CLOUDFLARE_SECURITY_DOH));
+  const urls = [httpsUrl(env.UPSTREAM_DOH)];
+  if (fallback === "true") urls.push(httpsUrl(env.FALLBACK_DOH));
   return { urls, timeout };
 }

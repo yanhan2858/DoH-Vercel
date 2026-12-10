@@ -1,15 +1,17 @@
 import { readPath, readUpstreams } from "../src/config.ts";
 import {
-  decodeQuery, DNS_MEDIA_TYPE, isDnsMessage, MessageTooLarge, readDnsBody,
+  decodeQuery, discardBody, DNS_MEDIA_TYPE, isDnsMessage, MessageTooLarge, readDnsBody,
 } from "../src/dns.ts";
-import { maybeInjectEch } from "../src/ech.ts";
-import { fetchDnsMessage, isDnsContentType } from "../src/upstream.ts";
 
 function respond(status: number, body: BodyInit | null = null): Response {
   const headers = new Headers({ "Cache-Control": "no-store" });
   if (status === 200) headers.set("Content-Type", DNS_MEDIA_TYPE);
   if (status === 405) headers.set("Allow", "GET, POST");
   return new Response(body, { status, headers });
+}
+
+function isDnsContentType(message: Request | Response): boolean {
+  return message.headers.get("content-type")?.toLowerCase() === DNS_MEDIA_TYPE;
 }
 
 export default {
@@ -52,12 +54,20 @@ export default {
       const deadline = AbortSignal.timeout(config.timeout);
       const signal = AbortSignal.any([request.signal, deadline]);
       try {
-        const startedAt = performance.now();
-        const reply = await fetchDnsMessage(upstream, query, signal);
-        const body = process.env.ENABLE_TOTAL_ECH === "true"
-          ? await maybeInjectEch(query, reply, upstream, signal, startedAt)
-          : reply.message;
-        return respond(200, body);
+        const response = await fetch(upstream, {
+          method: "POST",
+          headers: { Accept: DNS_MEDIA_TYPE, "Content-Type": DNS_MEDIA_TYPE },
+          body: query,
+          redirect: "error",
+          signal,
+        });
+        if (!response.ok || !isDnsContentType(response)) {
+          discardBody(response);
+          throw new Error("Invalid upstream HTTP response");
+        }
+        const reply = await readDnsBody(response, signal);
+        if (!isDnsMessage(reply, true)) throw new Error("Invalid upstream DNS message");
+        return respond(200, reply);
       } catch {
         status = deadline.aborted ? 504 : 502;
       }
