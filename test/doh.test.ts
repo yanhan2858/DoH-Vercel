@@ -10,7 +10,7 @@ const fallback = "https://fallback.example/dns-query";
 const media = "application/dns-message";
 const queryA = Buffer.from("a19e01000001000000000000076578616d706c6503636f6d0000010001", "hex");
 const opt = Buffer.from("00002904d0000080000008000c000400000000", "hex");
-const settings = ["DOH_PATH", "UPSTREAM_DOH", "FALLBACK_DOH", "UPSTREAM_TIMEOUT_MS", "ENABLE_FALLBACK"];
+const settings = ["DOH_PATH", "UPSTREAM_DOH", "FALLBACK_DOH", "UPSTREAM_TIMEOUT_MS", "ENABLE_FALLBACK", "ENABLE_TOTAL_ECH"];
 const savedEnv = new Map(settings.map((key) => [key, process.env[key]]));
 const nativeFetch = globalThis.fetch;
 
