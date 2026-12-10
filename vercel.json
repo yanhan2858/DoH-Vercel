@@ -1,0 +1,26 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "functions": {
+    "api/doh.ts": {
+      "maxDuration": 25,
+      "supportsCancellation": true
+    }
+  },
+  "routes": [
+    {
+      "src": "^/(api(?:/.*)?)$",
+      "status": 404,
+      "headers": { "Cache-Control": "no-store" }
+    },
+    {
+      "src": "^/([A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)$",
+      "continue": true,
+      "transforms": [{ "type": "request.path", "op": "set", "args": "/$1" }]
+    },
+    {
+      "src": "^/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$",
+      "dest": "/api/doh"
+    }
+  ]
+}
