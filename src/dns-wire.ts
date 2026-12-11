@@ -10,6 +10,7 @@ export type WireRecord = {
   type: number;
   rrclass: number;
   ttl: number;
+  start: number;
   data: number;
   end: number;
   cname?: WireName;
@@ -66,12 +67,15 @@ export function readPacket(bytes: Uint8Array<ArrayBuffer>) {
     type: view.getUint16(questionName.end),
     rrclass: view.getUint16(questionName.end + 2),
   };
-  let offset = questionName.end + 4;
+  const questionEnd = questionName.end + 4;
+  let offset = questionEnd;
   const answers: WireRecord[] = [];
+  const authorities: WireRecord[] = [];
   const records: WireRecord[] = [];
   let opt: WireRecord | undefined;
   const answerCount = view.getUint16(6);
-  const recordCount = answerCount + view.getUint16(8) + view.getUint16(10);
+  const authorityEnd = answerCount + view.getUint16(8);
+  const recordCount = authorityEnd + view.getUint16(10);
   for (let index = 0; index < recordCount; index++) {
     const owner = name(offset, bytes.length);
     const data = owner.end + 10;
@@ -80,15 +84,17 @@ export function readPacket(bytes: Uint8Array<ArrayBuffer>) {
       type: view.getUint16(owner.end),
       rrclass: view.getUint16(owner.end + 2),
       ttl: view.getUint32(owner.end + 4),
+      start: offset,
       data,
       end: data + view.getUint16(owner.end + 8),
     };
     if (record.end > bytes.length) throw new Error("Truncated DNS record");
     records.push(record);
     if (index < answerCount) answers.push(record);
+    else if (index < authorityEnd) authorities.push(record);
     offset = record.end;
     if (record.type === 41) {
-      if (opt || index < answerCount + view.getUint16(8) || record.owner.length !== 1) {
+      if (opt || index < authorityEnd || bytes[record.start] !== 0) {
         throw new Error("Invalid OPT record");
       }
       opt = record;
@@ -120,7 +126,10 @@ export function readPacket(bytes: Uint8Array<ArrayBuffer>) {
         if (record.type === 5) record.cname = target.wire;
         break;
       }
-      case 6: case 14: case 17:
+      case 6:
+        if (readName(readName(data).end).end + 20 !== record.end) throw new Error("Invalid SOA");
+        break;
+      case 14: case 17:
         readName(readName(data).end);
         break;
       case 15: case 18: case 21: case 36:
@@ -147,7 +156,7 @@ export function readPacket(bytes: Uint8Array<ArrayBuffer>) {
     }
   }
   if (offset !== bytes.length) throw new Error("Trailing DNS bytes");
-  return { bytes, view, flags, question, answers, records, opt, pointers };
+  return { bytes, view, flags, question, questionEnd, answers, authorities, records, opt, pointers };
 }
 
 export type WirePacket = ReturnType<typeof readPacket>;
@@ -178,16 +187,49 @@ export function paramValue(packet: WirePacket, position: number) {
   return packet.bytes.subarray(position + 4, position + 4 + packet.view.getUint16(position + 2));
 }
 
+function echParam(config: Uint8Array<ArrayBuffer>): Buffer<ArrayBuffer> {
+  const param = Buffer.alloc(4 + config.length);
+  param.writeUInt16BE(ECH, 0);
+  param.writeUInt16BE(config.length, 2);
+  param.set(config, 4);
+  return param;
+}
+
+export function synthesizeHttps(
+  packet: WirePacket,
+  config: Uint8Array<ArrayBuffer>,
+  ttl: number,
+): Uint8Array<ArrayBuffer> {
+  // The caller guarantees an empty answer and that OPT is the only possible additional record.
+  const param = echParam(config);
+  const opt = packet.opt && packet.bytes.subarray(packet.opt.start);
+  const size = packet.questionEnd + 15 + param.length + (opt?.length ?? 0);
+  if (size > MAX_DNS_BYTES) return packet.bytes;
+  const result = Buffer.alloc(size);
+  result.set(packet.bytes.subarray(0, packet.questionEnd));
+  result.writeUInt16BE(packet.flags & ~0x0400, 2); // The synthesized answer is not authoritative.
+  result.writeUInt16BE(1, 6);
+  result.writeUInt16BE(0, 8);
+
+  const start = packet.questionEnd;
+  result.writeUInt16BE(0xc00c, start);
+  result.writeUInt16BE(HTTPS, start + 2);
+  result.writeUInt16BE(1, start + 4);
+  result.writeUInt32BE(ttl, start + 6);
+  result.writeUInt16BE(3 + param.length, start + 10);
+  result.writeUInt16BE(1, start + 12); // ServiceMode, followed by root TargetName.
+  result.set(param, start + 15);
+  if (opt) result.set(opt, start + 15 + param.length);
+  return result;
+}
+
 export function insertEch(
   packet: WirePacket,
   records: WireRecord[],
   config: Uint8Array<ArrayBuffer>,
   ttl: number,
 ): Uint8Array<ArrayBuffer> {
-  const param = Buffer.alloc(4 + config.length);
-  param.writeUInt16BE(ECH, 0);
-  param.writeUInt16BE(config.length, 2);
-  param.set(config, 4);
+  const param = echParam(config);
 
   const inserts = records.filter((record) => !record.service!.params.has(ECH)).map((record) => {
     const next = [...record.service!.params].find(([key]) => key > ECH);

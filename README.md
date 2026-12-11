@@ -31,7 +31,8 @@ npm test
 | `FALLBACK_DOH` | `https://security.cloudflare-dns.com/dns-query` | 备用上游的完整 `https://` URL，可覆盖。默认备用启用恶意软件过滤，解析策略与主上游不同。 |
 | `UPSTREAM_TIMEOUT_MS` | `3000` | 每次上游尝试的超时，单位毫秒，取 1–10000 的整数。包含连接、读取响应以及可选 ECH 查询的共用时间预算。 |
 | `ENABLE_FALLBACK` | `false` | 设为 `true` 时，主上游超时、网络异常、重定向、HTTP 非 2xx 或响应无效会顺序尝试备用上游一次。 |
-| `ENABLE_TOTAL_ECH` | `false` | 设为 `true` 启用可选的 Cloudflare ECH 注入，只处理 HTTPS（TYPE 65）查询。 |
+| `ENABLE_TOTAL_ECH` | `false` | 设为 `true` 允许改写清单中的 HTTPS（TYPE 65）查询。 |
+| `TOTAL_ECH_DOMAINS` | 空 | 由管理员验证过 ECH 握手的完整主机名，多个用逗号分隔。精确匹配，域名大小写与尾点不影响匹配。清单为空时透明转发。 |
 
 只使用受信任且允许此用途的上游。上游 URL 可带由管理员配置的查询参数，禁止内嵌用户名、密码和 URL 片段。应用从环境变量读取上游地址，客户端查询参数和请求头无法改变它。避免把本服务的主机名或其别名设置成上游，以免形成转发环路。
 
@@ -39,11 +40,17 @@ npm test
 
 ## 可选 Total-ECH
 
-开启后，应用仅处理成功的 HTTPS 查询。沿响应中的 CNAME 和 HTTPS AliasMode 找到 ServiceMode RRset，再向返回主响应的同一上游查询实际服务目标的 A 和 AAAA。要求至少有一个地址，且所有获得的地址都在 Cloudflare 公布的 CDN 网段内。空的 AAAA 和 IPv4-only 服务可以正常处理。若返回混合网段、地址查询失败，或已有地址提示与 Cloudflare 网段冲突，回包保持原样。 [Cloudflare IP 网段](https://www.cloudflare.com/ips/)
+DoH 保护 DNS 查询的传输。ECH 保护 TLS 握手中的真实服务器名称。客户端从 HTTPS 记录的 `ech` 参数取得公钥配置，将真实名称放进加密的 ClientHelloInner。Cloudflare 使用 `cloudflare-ech.com` 作为外层公共名称。边缘需要接受该配置，客户端也必须支持 ECH 并验证目标站点的证书。Cloudflare 网段归属只用于校验目标地址，主机名应在实际完成 ECH 握手后再加入清单。 [Cloudflare ECH](https://developers.cloudflare.com/ssl/edge-certificates/ech/) · [RFC 9848 §4](https://www.rfc-editor.org/rfc/rfc9848.html#section-4)
 
-通过 Cloudflare DoH 查询固定的 `cloudflare-ech.com`，校验其 HTTPS 记录里 RFC 9849 格式的 ECHConfigList。当前接收 Cloudflare 公共名称使用的 X25519 配置。函数实例按源 DNS TTL 缓存配置，扣除 HTTP Age，最长一小时。新增的 ECH 参数按 SvcParamKey 顺序插入，HTTPS RRset 的 TTL 会限制在源配置和地址证据的剩余有效期内。已有 ECH 参数、AliasMode、CNAME、其他记录以及 EDNS 内容保留。 [Total-ECH 参考实现](https://github.com/RememberOurPromise/Total-ECH) · [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460.html) · [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848.html) · [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html)
+开启后，应用仅处理清单中的成功 HTTPS 查询。已有 ServiceMode RRset 时保留原有参数，按 SvcParamKey 顺序补入缺失的 ECH。若上游返回带对应 SOA 的普通 NODATA，则可构造一条以原主机名为目标的 HTTPS ServiceMode 记录，TTL 最长 60 秒，并保留 EDNS。NXDOMAIN、AliasMode 或 CNAME 链未解析出终点、DNSSEC 校验或认证否定记录等情况保持原样。 [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460.html) · [RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html)
 
-没有 HTTPS ServiceMode 记录时保持原样。请求 DNSSEC 校验或包含 EDNS Client Subnet、无法安全重写压缩指针、超过报文大小限制、配置过期或辅助查询超时时也直接返回原始响应。客户端及目标边缘还需支持 ECH 才能用于 TLS 握手。功能不缓存用户查询或地址探测结果。
+地址检查向返回主响应的同一上游查询实际目标的 A 和 AAAA。要求至少有一个地址，且所有取得的地址均在 Cloudflare 公布的网段内。地址提示冲突或探测失败时保留原始响应。正常的 AAAA NODATA 不影响 IPv4-only 目标。 [Cloudflare IP 网段](https://www.cloudflare.com/ips/)
+
+通过 Cloudflare DoH 查询固定的 `cloudflare-ech.com`，校验并按源 DNS TTL 缓存其 X25519 ECHConfigList，扣除 HTTP Age，最长一小时。合成记录时，实例仅缓存已配置主机名的地址归属验证结论，按上游隔离，最长 60 秒，且不超过 A 和 AAAA 结果的有效期。缓存不保存地址或完整 DNS 报文。改写后 TTL 同时受原记录或 SOA 的 TTL、地址证据和配置剩余有效期约束。辅助查询共用当前上游的剩余超时预算。请求带有 EDNS Client Subnet、配置过期、辅助查询超时或无法安全编码报文时，直接返回原始响应。 [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html) · [Total-ECH 参考实现](https://github.com/RememberOurPromise/Total-ECH)
+
+例如，测试 `www.pixiv.net` 时可将 `ENABLE_TOTAL_ECH` 设为 `true`，并设 `TOTAL_ECH_DOMAINS=www.pixiv.net`。先确认 DoH 返回的 HTTPS 记录含有 `ech`，再用支持 ECH 的客户端访问该主机的 `/cdn-cgi/trace`，核对 `sni=encrypted`。同一个清单项不会匹配 `pixiv.net` 或其他子域。 [Cloudflare trace 文档](https://developers.cloudflare.com/fundamentals/reference/cdn-cgi-endpoint/)
+
+实测时，通过本地代理完成 GET、POST 和后续 ECH 握手使用了 `UPSTREAM_TIMEOUT_MS=5000`。同一代理下，默认 3000 毫秒有时不足以完成地址探测，此时应用会返回原始回包。
 
 ## Vercel 配置步骤
 

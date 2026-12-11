@@ -55,7 +55,7 @@ export default {
         const startedAt = performance.now();
         const reply = await fetchDnsMessage(upstream, query, signal);
         const body = process.env.ENABLE_TOTAL_ECH === "true"
-          ? await maybeInjectEch(query, reply, upstream, signal, startedAt)
+          ? await maybeInjectEch(query, reply, upstream, signal, startedAt, process.env.TOTAL_ECH_DOMAINS)
           : reply.message;
         return respond(200, body);
       } catch {

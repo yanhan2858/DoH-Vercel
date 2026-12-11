@@ -24,12 +24,13 @@ beforeEach(() => {
   process.env.UPSTREAM_DOH = main;
   process.env.ENABLE_FALLBACK = "false";
   process.env.ENABLE_TOTAL_ECH = "true";
+  process.env.TOTAL_ECH_DOMAINS = "site.example";
   process.env.UPSTREAM_TIMEOUT_MS = "1000";
   delete process.env.FALLBACK_DOH;
 });
 afterEach(() => {
   mock.restoreAll();
-  for (const key of ["DOH_PATH", "UPSTREAM_DOH", "FALLBACK_DOH", "UPSTREAM_TIMEOUT_MS", "ENABLE_FALLBACK", "ENABLE_TOTAL_ECH"]) {
+  for (const key of ["DOH_PATH", "UPSTREAM_DOH", "FALLBACK_DOH", "UPSTREAM_TIMEOUT_MS", "ENABLE_FALLBACK", "ENABLE_TOTAL_ECH", "TOTAL_ECH_DOMAINS"]) {
     if (originalEnv[key] === undefined) delete process.env[key];
     else process.env[key] = originalEnv[key];
   }
@@ -84,6 +85,19 @@ function response(
   return Buffer.concat([bytes, ...answers, ...additional]);
 }
 
+function negativeReply(query: Uint8Array, {
+  zone = "example", ttl = 90, minimum = 30, flags = 0x8580, extraAuthority = [],
+}: { zone?: string; ttl?: number; minimum?: number; flags?: number; extraAuthority?: Buffer[] } = {}) {
+  const fields = Buffer.alloc(20);
+  fields.writeUInt32BE(minimum, 16);
+  const soa = rr(6, Buffer.concat([name("ns.example"), name("admin.example"), fields]), name(zone), ttl);
+  const head = Buffer.from(query);
+  head.writeUInt16BE(flags, 2);
+  head.writeUInt16BE(1 + extraAuthority.length, 8);
+  head.writeUInt16BE(1, 10);
+  return Buffer.concat([head, soa, ...extraAuthority, opt(7)]);
+}
+
 function validEch(publicName = "cloudflare-ech.com") {
   const contents = Buffer.concat([
     Buffer.of(7), word(0x0020), word(32), Buffer.alloc(32, 0x45),
@@ -101,6 +115,7 @@ function installUpstream(options: {
   mainReply: Buffer<ArrayBuffer>;
   a?: Buffer[];
   aaaa?: Buffer[];
+  aaaaNoData?: (query: Uint8Array<ArrayBuffer>) => Buffer<ArrayBuffer>;
   seed?: (query: Uint8Array<ArrayBuffer>) => Response;
 }) {
   const calls: { url: string; type: number; name: Buffer }[] = [];
@@ -117,7 +132,9 @@ function installUpstream(options: {
     }
     assert.equal(String(url), main);
     if (question.type === 1) return binary(response(query, options.a ?? [rr(1, cfV4)]));
-    if (question.type === 28) return binary(response(query, options.aaaa ?? [rr(28, cfV6)]));
+    if (question.type === 28) {
+      return binary(options.aaaaNoData?.(query) ?? response(query, options.aaaa ?? [rr(28, cfV6)]));
+    }
     return binary(options.mainReply);
   };
   return calls;
@@ -194,6 +211,83 @@ test("injects ordered ECH in GET and POST, keeps other SvcParams and EDNS, reuse
   }
   assert.equal(calls.filter((call) => call.url === bootstrap).length, 1);
   assert.deepEqual(calls.map((call) => call.type), [65, 1, 28, 65, 65, 1, 28]);
+});
+
+test("explicitly approved SOA-backed NODATA becomes an HTTPS ServiceMode reply in GET and POST", async () => {
+  process.env.TOTAL_ECH_DOMAINS = "unrelated.example, SITE.EXAMPLE.";
+  const original = Buffer.from(query);
+  original.writeUInt16BE(23012);
+  const upstream = negativeReply(original, { minimum: 18 });
+  const calls = installUpstream({
+    mainReply: upstream, aaaa: [], seed: (ask) =>
+      binary(response(ask, [https([param(5, validEch())], compressed, root, 1, 300)])),
+  });
+  for (const method of ["GET", "POST"] as const) {
+    const rewritten = await request(original, method);
+    const packet = readPacket(rewritten);
+    assert.equal(rewritten.readUInt16BE(0), 23012);
+    assert.equal(packet.flags, 0x8180);
+    assert.equal(packet.answers.length, 1);
+    assert.equal(packet.authorities.length, 0);
+    const [answer] = packet.answers;
+    assert.equal(answer.type, 65);
+    assert.deepEqual(answer.owner, name("site.example"));
+    assert.equal(answer.service!.priority, 1);
+    assert.deepEqual(answer.service!.target, root);
+    assert.deepEqual([...answer.service!.params.keys()], [5]);
+    assert.deepEqual(paramValue(packet, answer.service!.params.get(5)!), validEch());
+    assert.ok(answer.ttl > 0 && answer.ttl <= 18);
+    assert.deepEqual(rewritten.subarray(packet.opt!.start), opt(7));
+  }
+  assert.equal(calls.filter(({ url }) => url === bootstrap).length, 1);
+});
+
+test("approval is exact, defaults to empty, and also gates insertion into an existing HTTPS record", async () => {
+  for (const domains of ["", "example", "*.example", "www.site.example"]) {
+    process.env.TOTAL_ECH_DOMAINS = domains;
+    for (const upstream of [negativeReply(query), response(query, [https()])]) {
+      const calls = installUpstream({ mainReply: upstream });
+      assert.deepEqual(await request(query), upstream);
+      assert.deepEqual(calls.map(({ type }) => type), [65]);
+    }
+  }
+});
+
+test("never synthesizes from NXDOMAIN, signed denial, expired negative TTL or an unrelated SOA", async () => {
+  const nsec = rr(47, Buffer.concat([name("other.example"), Buffer.of(0, 1, 0x40)]));
+  for (const upstream of [
+    negativeReply(query, { flags: 0x8583 }),
+    negativeReply(query, { flags: 0x85a0 }),
+    negativeReply(query, { zone: "other.example" }),
+    negativeReply(query, { minimum: 0 }),
+    negativeReply(query, { extraAuthority: [nsec] }),
+  ]) {
+    const calls = installUpstream({ mainReply: upstream });
+    assert.deepEqual(await request(query), upstream);
+    assert.deepEqual(calls.map(({ type }) => type), [65]);
+  }
+});
+
+test("cannot synthesize if the approved hostname lacks confirmable Cloudflare address evidence", async () => {
+  const upstream = negativeReply(query);
+  const calls = installUpstream({
+    mainReply: upstream, a: [rr(1, Buffer.of(192, 0, 2, 1))], aaaa: [],
+  });
+  assert.deepEqual(await request(query), upstream);
+  assert.deepEqual(calls.map(({ type }) => type), [65, 1, 28]);
+});
+
+test("synthesis reuses only fresh address evidence for the explicitly approved name", async () => {
+  const upstream = negativeReply(query);
+  const good = installUpstream({ mainReply: upstream, aaaaNoData: (ask) => negativeReply(ask, { minimum: 5 }) });
+  assert.ok(readPacket(await request(query)).answers[0].ttl <= 5);
+  const changed = installUpstream({ mainReply: upstream, a: [rr(1, Buffer.of(192, 0, 2, 1))], aaaa: [] });
+  assert.equal(readPacket(await request(query, "GET")).answers.length, 1);
+  assert.deepEqual(good.map(({ type }) => type), [65, 1, 28, 65]);
+  assert.deepEqual(changed.map(({ type }) => type), [65]);
+  now += 6000;
+  assert.deepEqual(await request(query), upstream);
+  assert.deepEqual(changed.map(({ type }) => type), [65, 65, 1, 28]);
 });
 
 test("preserves CNAME, HTTPS AliasMode, SVCB and relocated owner/RDATA pointers", async () => {
