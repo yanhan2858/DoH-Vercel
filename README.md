@@ -1,4 +1,4 @@
-# DoH-Vercel
+# DoH-Vercel V0.2
 
 一个轻量级 DNS-over-HTTPS 转发器，使用 TypeScript、Vercel Node.js 24 Functions、Web Standard `Request` 和 `Response`。运行时零第三方依赖。支持 [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484.html) 的 GET 和 POST，两种请求都以 POST 转发至管理员配置的 HTTPS 上游。
 
@@ -18,7 +18,7 @@ npm run typecheck
 npm test
 ```
 
-测试使用 Node.js 自带的测试运行器，直接调用 Web Handler 并模拟上游。它覆盖 A、AAAA、CNAME、TXT、MX、HTTPS、SVCB，校验二进制报文、HTTP 状态、请求校验、取消和故障切换。已用 Vercel 官方 Node 构建器生成并加载函数产物，也用 curl 对本地 HTTPS 测试环境执行了 GET、POST 和 `--doh-url` 查询。Vercel 线上路由、域名和 IPv6 入口，以及 Windows 11、Android Intra、Firefox 和 Chromium 的端到端体验仍待验收。
+测试使用 Node.js 自带的测试运行器，直接调用 Web Handler 并模拟上游。它覆盖普通查询的逐字节透传、DNS 和 HTTP 错误行为以及故障切换，也校验 GET 和 POST 的 ECH 注入、DNS 压缩指针、EDNS、缓存过期与异常回退。Vercel 线上路由、域名和 IPv6 入口，以及 Windows 11、Android Intra、Firefox 和 Chromium 的端到端体验仍待验收。
 
 ## 环境变量
 
@@ -26,13 +26,31 @@ npm test
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DOH_PATH` | `/dns-query` | 大小写敏感的绝对路径，可用多段。每段仅允许 ASCII 字母、数字、下划线和连字符。保留 `/api` 及其子路径，路径末尾不加斜线。 |
-| `UPSTREAM_DOH` | 必填 | 主上游的完整 `https://` URL。示例为 `https://cloudflare-dns.com/dns-query`。 |
-| `FALLBACK_DOH` | 无 | 备用上游的完整 `https://` URL。启用切换时必填。 |
-| `UPSTREAM_TIMEOUT_MS` | `3000` | 每个上游的独立超时，单位毫秒，取 1–10000 的整数。包括建立连接、读取响应头和读取完整响应体。 |
+| `DOH_PATH` | `/dns-query` | 大小写敏感的绝对路径。模板使用 `/kiminohoshi`，现有部署继续保留 `DOH_PATH=/kiminohoshi`。每段仅允许 ASCII 字母、数字、下划线和连字符。保留 `/api` 及其子路径，路径末尾不加斜线。 |
+| `UPSTREAM_DOH` | `https://cloudflare-dns.com/dns-query` | 主上游的完整 `https://` URL，可覆盖。 |
+| `FALLBACK_DOH` | `https://security.cloudflare-dns.com/dns-query` | 备用上游的完整 `https://` URL，可覆盖。默认备用启用恶意软件过滤，解析策略与主上游不同。 |
+| `UPSTREAM_TIMEOUT_MS` | `3000` | 每次上游尝试的超时，单位毫秒，取 1–10000 的整数。包含连接、读取响应以及可选 ECH 查询的共用时间预算。 |
 | `ENABLE_FALLBACK` | `false` | 设为 `true` 时，主上游超时、网络异常、重定向、HTTP 非 2xx 或响应无效会顺序尝试备用上游一次。 |
+| `ENABLE_TOTAL_ECH` | `false` | 设为 `true` 允许改写清单中的 HTTPS（TYPE 65）查询。 |
+| `TOTAL_ECH_DOMAINS` | 空 | 由管理员验证过 ECH 握手的完整主机名，多个用逗号分隔。精确匹配，域名大小写与尾点不影响匹配。清单为空时透明转发。 |
 
 只使用受信任且允许此用途的上游。上游 URL 可带由管理员配置的查询参数，禁止内嵌用户名、密码和 URL 片段。应用从环境变量读取上游地址，客户端查询参数和请求头无法改变它。避免把本服务的主机名或其别名设置成上游，以免形成转发环路。
+
+环境变量已显式指定旧上游时，部署会继续使用该地址。启用默认备用前应确认可接受其过滤策略。NXDOMAIN、NOERROR 无数据（包括没有 AAAA）和 SERVFAIL 等合法 DNS 响应均原样返回，不触发上游切换。 [Cloudflare 1.1.1.1 for Families](https://developers.cloudflare.com/1.1.1.1/setup/#dns-over-https)
+
+## 可选 Total-ECH
+
+DoH 保护 DNS 查询的传输。ECH 保护 TLS 握手中的真实服务器名称。客户端从 HTTPS 记录的 `ech` 参数取得公钥配置，将真实名称放进加密的 ClientHelloInner。Cloudflare 使用 `cloudflare-ech.com` 作为外层公共名称。边缘需要接受该配置，客户端也必须支持 ECH 并验证目标站点的证书。Cloudflare 网段归属只用于校验目标地址，主机名应在实际完成 ECH 握手后再加入清单。 [Cloudflare ECH](https://developers.cloudflare.com/ssl/edge-certificates/ech/) · [RFC 9848 §4](https://www.rfc-editor.org/rfc/rfc9848.html#section-4)
+
+开启后，应用仅处理清单中的成功 HTTPS 查询。已有 ServiceMode RRset 时保留原有参数，按 SvcParamKey 顺序补入缺失的 ECH。若上游返回带对应 SOA 的普通 NODATA，则可构造一条以原主机名为目标的 HTTPS ServiceMode 记录，TTL 最长 60 秒，并保留 EDNS。NXDOMAIN、AliasMode 或 CNAME 链未解析出终点、DNSSEC 校验或认证否定记录等情况保持原样。 [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460.html) · [RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html)
+
+地址检查向返回主响应的同一上游查询实际目标的 A 和 AAAA。要求至少有一个地址，且所有取得的地址均在 Cloudflare 公布的网段内。地址提示冲突或探测失败时保留原始响应。正常的 AAAA NODATA 不影响 IPv4-only 目标。 [Cloudflare IP 网段](https://www.cloudflare.com/ips/)
+
+通过 Cloudflare DoH 查询固定的 `cloudflare-ech.com`，校验并按源 DNS TTL 缓存其 X25519 ECHConfigList，扣除 HTTP Age，最长一小时。合成记录时，实例仅缓存已配置主机名的地址归属验证结论，按上游隔离，最长 60 秒，且不超过 A 和 AAAA 结果的有效期。缓存不保存地址或完整 DNS 报文。改写后 TTL 同时受原记录或 SOA 的 TTL、地址证据和配置剩余有效期约束。辅助查询共用当前上游的剩余超时预算。请求带有 EDNS Client Subnet、配置过期、辅助查询超时或无法安全编码报文时，直接返回原始响应。 [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html) · [Total-ECH 参考实现](https://github.com/RememberOurPromise/Total-ECH)
+
+例如，测试 `www.pixiv.net` 时可将 `ENABLE_TOTAL_ECH` 设为 `true`，并设 `TOTAL_ECH_DOMAINS=www.pixiv.net`。先确认 DoH 返回的 HTTPS 记录含有 `ech`，再用支持 ECH 的客户端访问该主机的 `/cdn-cgi/trace`，核对 `sni=encrypted`。同一个清单项不会匹配 `pixiv.net` 或其他子域。 [Cloudflare trace 文档](https://developers.cloudflare.com/fundamentals/reference/cdn-cgi-endpoint/)
+
+实测时，通过本地代理完成 GET、POST 和后续 ECH 握手使用了 `UPSTREAM_TIMEOUT_MS=5000`。同一代理下，默认 3000 毫秒有时不足以完成地址探测，此时应用会返回原始回包。
 
 ## Vercel 配置步骤
 
@@ -44,9 +62,15 @@ npm test
 
 `vercel.json` 用 `request.path` transform 保留公开路径，将请求内部转到同一个函数，不覆盖查询参数或请求体。Function 比对收到的路径与 `DOH_PATH`，路由也会阻止直接访问 `/api`。自定义路径只用于路由，不构成身份认证。知道地址的人可以调用公开端点。
 
+### ⚠️ Deployment and Security Notice
+
+- The default `/dns-query` endpoint is publicly predictable and may be discovered by automated scanners.
+- A custom endpoint can reduce exposure to generic path-based scans, but does not guarantee protection against network censorship or service blocking.
+- A custom path is not a substitute for authentication or rate limiting.
+
 ### Hobby 用量
 
-启用 Fluid compute 时，官方 Hobby 配额包括每月 100 万次 Function 调用、4 CPU 小时及 360 GB 小时的预配内存。平台另有传输配额与 4.5 MB 的 Function 请求和响应体限制，项目自身的 DNS 报文限制为 65535 字节。Vercel CDN 的 URL 上限为 14 KB，客户端或其他中间网络也可能设置更低的上限，大报文应使用 POST。每次查询会调用一次函数，备用切换最多发起两次上游请求。本项目限制单函数执行时间为 25 秒。额度和条款以 Vercel 当前文档为准。 [用量与计费](https://vercel.com/docs/functions/usage-and-pricing) · [函数限制](https://vercel.com/docs/functions/limitations) · [平台限制](https://vercel.com/docs/limits) · [URL 上限](https://vercel.com/docs/errors/url_too_long)
+启用 Fluid compute 时，官方 Hobby 配额包括每月 100 万次 Function 调用、4 CPU 小时及 360 GB 小时的预配内存。平台另有传输配额与 4.5 MB 的 Function 请求和响应体限制，项目自身的 DNS 报文限制为 65535 字节。Vercel CDN 的 URL 上限为 14 KB，客户端或其他中间网络也可能设置更低的上限，大报文应使用 POST。每次查询调用一次函数，基础转发最多尝试两个上游。符合 ECH 条件的查询最多探测四个不同的服务目标，每个目标查询一次 A 和 AAAA；按需再获取一次 ECH 配置。本项目限制单函数执行时间为 25 秒。额度和条款以 Vercel 当前文档为准。 [用量与计费](https://vercel.com/docs/functions/usage-and-pricing) · [函数限制](https://vercel.com/docs/functions/limitations) · [平台限制](https://vercel.com/docs/limits) · [URL 上限](https://vercel.com/docs/errors/url_too_long)
 
 ## 客户端
 
@@ -94,7 +118,7 @@ Windows 的原生配置以 IP 为索引，托管平台调整入口地址后需�
 
 ## 转发与故障行为
 
-- DNS 报文按字节传送，保留 ID、TTL、标志位、DNSSEC 和 EDNS。检查 DNS 头、QR 位、节计数、问题和资源记录的线格式边界以及名称指针的基本范围。RDATA 保持不透明。
+- 默认逐字节转发 DNS 报文，保留 ID、TTL、标志位、DNSSEC 和 EDNS。应用检查 DNS 头、QR 位、节计数、问题和资源记录的线格式边界，以及名称指针的基本范围。启用 Total-ECH 时，修改范围见上节。
 - 合法的上游 DNS 回复以 HTTP 200 原样返回，包括 NXDOMAIN 和 SERVFAIL。备用切换以 HTTP、网络和报文有效性为依据。
 - 方法或请求不合规时返回 400、405、413 或 415，未知路径返回 404。配置异常返回 500。两次均失败时依据最后一次尝试返回 502 或 504。
 - 应用禁用 HTTP 缓存，不向上游复制客户端 Cookie、Authorization、转发 IP 等请求头，也不记录域名、客户端 IP 或 DNS 报文。上游仍会收到 DNS 报文中的 EDNS 等数据。托管平台和上游可能独立处理访问数据，GET 的查询会出现在 URL 中。
