@@ -2,7 +2,7 @@ export const CLOUDFLARE_DOH = "https://cloudflare-dns.com/dns-query";
 const CLOUDFLARE_SECURITY_DOH = "https://security.cloudflare-dns.com/dns-query";
 
 export function readPath(env: NodeJS.ProcessEnv): string {
-  const path = env.DOH_PATH ?? "/dns-query";
+  const path = env.DOH_PATH ?? "/hikari";
   // Keep the path syntax in sync with vercel.json and reserve the Function namespace.
   if (!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
       /\s/.test(path) || path.toLowerCase() === "/api" ||
