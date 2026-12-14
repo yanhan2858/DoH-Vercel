@@ -5,12 +5,13 @@ import { afterEach, beforeEach, test } from "node:test";
 import handler from "../api/doh.ts";
 
 const hostname = "https://doh.example";
+const defaultPath = "/hikari";
 const primary = "https://primary.example/dns-query";
 const fallback = "https://fallback.example/dns-query";
 const media = "application/dns-message";
 const queryA = Buffer.from("a19e01000001000000000000076578616d706c6503636f6d0000010001", "hex");
 const opt = Buffer.from("00002904d0000080000008000c000400000000", "hex");
-const settings = ["DOH_PATH", "UPSTREAM_DOH", "FALLBACK_DOH", "UPSTREAM_TIMEOUT_MS", "ENABLE_FALLBACK", "ENABLE_TOTAL_ECH"];
+const settings = ["DOH_PATH", "UPSTREAM_DOH", "FALLBACK_DOH", "UPSTREAM_TIMEOUT_MS", "ENABLE_FALLBACK", "ENABLE_TOTAL_ECH", "TOTAL_ECH_DOMAINS"];
 const savedEnv = new Map(settings.map((key) => [key, process.env[key]]));
 const nativeFetch = globalThis.fetch;
 
@@ -55,11 +56,11 @@ function upstreamReply(body: Uint8Array<ArrayBuffer> = makeReply(queryA)) {
   });
 }
 
-function get(query = queryA, path = "/dns-query") {
+function get(query = queryA, path = defaultPath) {
   return new Request(`${hostname}${path}?dns=${query.toString("base64url")}`);
 }
 
-function post(body: BodyInit = queryA, path = "/dns-query", headers: HeadersInit = { "Content-Type": media }) {
+function post(body: BodyInit = queryA, path = defaultPath, headers: HeadersInit = { "Content-Type": media }) {
   const options: RequestInit & { duplex: "half" } = { method: "POST", headers, body, duplex: "half" };
   return new Request(hostname + path, options);
 }
@@ -71,6 +72,34 @@ async function expectStatus(request: Request, status: number) {
   if (status !== 200) assert.equal(await response.text(), "");
   return response;
 }
+
+test("GET and POST use /hikari with all project variables unset", async () => {
+  for (const key of settings) delete process.env[key];
+  const reply = makeReply(queryA);
+  const calls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push(String(input));
+    assert.equal(init?.method, "POST");
+    assert.deepEqual(Buffer.from(init?.body as Uint8Array), queryA);
+    return upstreamReply(reply);
+  };
+
+  for (const request of [get(), post()]) {
+    const response = await expectStatus(request, 200);
+    assert.equal(response.headers.get("content-type"), media);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), reply);
+  }
+  await expectStatus(get(queryA, "/dns-query"), 404);
+  await expectStatus(post(queryA, "/dns-query"), 404);
+  await expectStatus(get(queryA, "/kiminohoshi"), 404);
+
+  globalThis.fetch = async (input) => {
+    calls.push(String(input));
+    return new Response(null, { status: 503 });
+  };
+  await expectStatus(get(), 502);
+  assert.deepEqual(calls, Array(3).fill("https://cloudflare-dns.com/dns-query"));
+});
 
 for (const [type, name, rdata] of [
   [1, "A", "c0000201"],
@@ -129,7 +158,7 @@ test("reject missing, duplicate, padded, noncanonical and invalid base64url", as
   const badPadBits = encoded.slice(0, -1) + alphabet[alphabet.indexOf(encoded.at(-1)!) + 1];
   for (const search of ["", "?dns=", "?dns=AA+", "?dns=%2F", "?dns=A", `?dns=${encoded}=`,
     `?dns=${badPadBits}`, `?dns=${encoded}&dns=${encoded}`]) {
-    await expectStatus(new Request(`${hostname}/dns-query${search}`), 400);
+    await expectStatus(new Request(`${hostname}${defaultPath}${search}`), 400);
   }
 });
 
@@ -162,10 +191,10 @@ function streamingBody(size: number, cancelled: () => void) {
 
 test("reject oversized GET and POST, including a stream with misleading Content-Length", async () => {
   await expectStatus(get(Buffer.alloc(65_536)), 413);
-  await expectStatus(post(queryA, "/dns-query", { "Content-Type": media, "Content-Length": "65536" }), 413);
+  await expectStatus(post(queryA, defaultPath, { "Content-Type": media, "Content-Length": "65536" }), 413);
   let cancelled = false;
   const stream = streamingBody(1_000_000, () => { cancelled = true; });
-  await expectStatus(post(stream, "/dns-query", { "Content-Type": media, "Content-Length": "28" }), 413);
+  await expectStatus(post(stream, defaultPath, { "Content-Type": media, "Content-Length": "28" }), 413);
   assert.equal(cancelled, true);
 });
 
@@ -189,11 +218,11 @@ test("accept an exactly 65535-byte POST request and upstream reply", async () =>
 
 test("respond 405 with Allow for unsupported methods and 415 for an invalid Content-Type", async () => {
   for (const method of ["PUT", "HEAD", "OPTIONS", "DELETE"]) {
-    const response = await expectStatus(new Request(`${hostname}/dns-query`, { method }), 405);
+    const response = await expectStatus(new Request(`${hostname}${defaultPath}`, { method }), 405);
     assert.equal(response.headers.get("allow"), "GET, POST");
   }
-  await expectStatus(post(queryA, "/dns-query", { "Content-Type": "application/dns-json" }), 415);
-  await expectStatus(post(queryA, "/dns-query", {}), 415);
+  await expectStatus(post(queryA, defaultPath, { "Content-Type": "application/dns-json" }), 415);
+  await expectStatus(post(queryA, defaultPath, {}), 415);
 });
 
 test("custom path requires an exact match and internal API ignores forged path metadata", async () => {
@@ -201,7 +230,7 @@ test("custom path requires an exact match and internal API ignores forged path m
   globalThis.fetch = async () => upstreamReply();
   await expectStatus(get(queryA, "/secure/resolver_1"), 200);
   await expectStatus(post(queryA, "/secure/resolver_1"), 200);
-  for (const path of ["/dns-query", "/secure/resolver_1/", "/secure/Resolver_1", "/api/doh", "/api/doh.ts"]) {
+  for (const path of [defaultPath, "/dns-query", "/secure/resolver_1/", "/secure/Resolver_1", "/api/doh", "/api/doh.ts"]) {
     const request = get(queryA, path);
     request.headers.set("X-Original-Url", "/secure/resolver_1");
     request.headers.set("X-Matched-Path", "/secure/resolver_1");
@@ -211,6 +240,18 @@ test("custom path requires an exact match and internal API ignores forged path m
   await expectStatus(get(queryA, "/api/doh"), 500);
 });
 
+test("existing /kiminohoshi configuration still overrides the default for GET and POST", async () => {
+  process.env.DOH_PATH = "/kiminohoshi";
+  const reply = makeReply(queryA);
+  globalThis.fetch = async () => upstreamReply(reply);
+  for (const request of [get(queryA, "/kiminohoshi"), post(queryA, "/kiminohoshi")]) {
+    const response = await expectStatus(request, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), reply);
+  }
+  await expectStatus(get(), 404);
+  await expectStatus(post(), 404);
+});
+
 test("configured router blocks the internal API and restores the public path without query overrides", () => {
   const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
   const [block, preserve, rewrite] = config.routes;
@@ -218,7 +259,7 @@ test("configured router blocks the internal API and restores the public path wit
   assert.equal(block.status, 404);
   assert.equal(preserve.continue, true);
   assert.deepEqual(preserve.transforms, [{ type: "request.path", op: "set", args: "/$1" }]);
-  for (const path of ["/dns-query", "/secure/resolver_1"]) {
+  for (const path of [defaultPath, "/secure/resolver_1", "/kiminohoshi"]) {
     assert.equal(new RegExp(preserve.src).exec(path)?.[1], path.slice(1));
     assert.match(path, new RegExp(rewrite.src));
   }

@@ -1,128 +1,127 @@
-# DoH-Vercel V0.2
+# DoH-Vercel V0.2.1
 
-一个轻量级 DNS-over-HTTPS 转发器，使用 TypeScript、Vercel Node.js 24 Functions、Web Standard `Request` 和 `Response`。运行时零第三方依赖。支持 [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484.html) 的 GET 和 POST，两种请求都以 POST 转发至管理员配置的 HTTPS 上游。
+[English](README_EN.md) · [更新记录](CHANGELOG.md)
 
-## Vercel 部署条件
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fyanhan2858%2F-DoH-Vercel)
 
-本项目按 Vercel Node.js Functions 的技术要求编写。Vercel 的 Acceptable Use Policy 与 Fair Use 指南明确将代理列入禁止用途，Hobby 另限个人非商业项目。当前公开条款未给出固定上游 DoH 转发的例外。只有在 Vercel 确认允许此用途后，才应在其平台上线。本项目没有线上部署记录。 [Acceptable Use Policy](https://vercel.com/legal/acceptable-use-policy) · [Fair Use 指南](https://vercel.com/docs/limits/fair-use-guidelines) · [Hobby 套餐](https://vercel.com/docs/plans/hobby)
+DoH-Vercel 是一个轻量级 DNS-over-HTTPS（DoH）转发器，使用 TypeScript 和 Vercel Node.js 24 Functions，运行时零第三方依赖。它支持 [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484.html) 的 GET（Base64URL 参数）与二进制 POST，统一通过 POST 向管理员设置的 HTTPS 上游转发。首次部署无需设置环境变量，默认使用 Cloudflare 公共解析器，入口为 `/hikari`。
 
-按本次核对的官方说明，Vercel 尚不提供原生 IPv6 入口。DoH 可以通过 IPv4 连接查询 AAAA 记录。客户端通过 IPv6 访问取决于实际部署入口能否接收 IPv6 HTTPS 流量。只配置 AAAA 记录不会为 Vercel 部署增加 IPv6 支持。 [Vercel 域名 IPv6 文档](https://vercel.com/docs/domains/troubleshooting#ipv6-support)
+- 普通查询透明转发，保留 DNS ID、TTL、DNSSEC 与 EDNS。支持 A、AAAA、CNAME、TXT、MX、HTTPS 和 SVCB 等类型。
+- 可选故障切换。正常的 NXDOMAIN、SERVFAIL 和 NOERROR 无数据回复会以 HTTP 200 返回，切换只处理上游传输或响应异常。
+- 可选 Total-ECH。只处理清单中主机的 HTTPS（TYPE 65）查询。默认关闭。
 
-## 安装与测试
+## 在 Vercel 控制台部署
 
-安装 Node.js 24（含 npm），然后在项目根目录运行：
+Vercel 的公开条款将代理列为禁止用途，未列明固定上游 DoH 转发的例外。请在 Vercel 确认你的用途获准后使用以下流程。Hobby 另限个人非商业用途。 [可接受使用政策](https://vercel.com/legal/acceptable-use-policy) · [公平使用指南](https://vercel.com/docs/limits/fair-use-guidelines) · [Hobby 套餐](https://vercel.com/docs/plans/hobby)
 
-```sh
-npm ci
-npm run typecheck
-npm test
-```
 
-测试使用 Node.js 自带的测试运行器，直接调用 Web Handler 并模拟上游。它覆盖普通查询的逐字节透传、DNS 和 HTTP 错误行为以及故障切换，也校验 GET 和 POST 的 ECH 注入、DNS 压缩指针、EDNS、缓存过期与异常回退。Vercel 线上路由、域名和 IPv6 入口，以及 Windows 11、Android Intra、Firefox 和 Chromium 的端到端体验仍待验收。
+> **⚠️ 建议首次部署前设置自定义 DoH 路径。** 默认的 `/hikari` 容易被自动扫描发现。使用自定义路径可以减少通用路径扫描。自定义路径本身不提供身份认证或速率限制，也不能保证避开针对域名、SNI 或 IP 的封锁。
+
+部署者可在导入页面的 **Environment Variables** 中自行填写 `DOH_PATH`。未设置时使用 `/hikari`，不会额外开放旧的 `/dns-query` 入口。请在自己的设备上保存实际路径。 [Vercel 环境变量](https://vercel.com/docs/environment-variables)
+
+> **⚠️ 中国大陆网络兼容性。** 部分网络和运营商访问 `*.vercel.app` 时可能遭遇 DNS 污染、连接重置或超时。建议使用自定义域名，并从实际客户端所在网络验证。部署显示 Ready 只代表平台完成部署。 [Vercel 中国大陆网络说明](https://vercel.com/docs/regions#improve-access-for-visitors-in-mainland-china) · [DNS 污染测量](https://www.usenix.org/conference/usenixsecurity21/presentation/hoang)
+
+1. 将这份源码放在你有权限访问的 GitHub、GitLab 或 Bitbucket 仓库。登录 Vercel，选择 **Add New → Project**，授权 Vercel 访问该仓库后点击 **Import**。
+2. **Framework Preset** 选择 **Other**。**Root Directory** 选包含 `package.json` 和 `vercel.json` 的目录。项目的 `package.json` 已指定 Node.js 24.x。如果控制台提供 Node.js 版本选择，使用 **24.x**。保留默认的安装、构建和输出设置。
+3. 如需自定义入口，在 **Environment Variables** 添加 `DOH_PATH`，然后点击 **Deploy**。部署变为 **Ready** 后，复制项目域名并加上你的路径。未设置时加 `/hikari`，例如 `https://doh.example.net/hikari`。
+4. 在目标客户端的网络里，用浏览器打开该 URL，并在尾部加上 `?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE`。这一请求查询 `example.com` 的 A 记录。浏览器通常会下载一个二进制文件。在开发者工具的 **Network** 面板可检查 HTTP 200 和响应头 `Content-Type: application/dns-message`。直接打开不带查询参数的入口，返回 HTTP 400 属于预期行为。
+
+在 **Settings → Domains** 添加自己的域名，按照控制台给出的记录配置 DNS，等待 HTTPS 证书签发，再从客户端所在网络测试。客户端需要能直接访问 DoH 地址，登录保护或重定向会影响解析。 [Git 项目导入](https://vercel.com/docs/git) · [Node.js Functions](https://vercel.com/docs/functions/runtimes/node-js) · [添加自定义域名](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
+
+### 可选 Cloudflare 代理
+
+如果自定义域名直连 Vercel 的速度或稳定性不理想，可以在目标网络里对比开启 Cloudflare 代理前后的表现。Cloudflare 会增加一跳，Vercel 通常不建议叠加外部代理。这个选项不保证提速，可在效果不理想时切回 **DNS only**。 [Vercel 外部代理说明](https://vercel.com/docs/security/reverse-proxy) · [Cloudflare 代理状态](https://developers.cloudflare.com/dns/proxy-status/)
+
+1. 在 **Vercel → Settings → Domains** 添加自定义子域名。在 Cloudflare 的 **DNS → Records** 按 Vercel 提供的值创建记录，先选 **DNS only**（灰云）。等待 Vercel 完成域名验证和 HTTPS 证书签发，从客户端网络确认该域名直连可用。
+2. 在 Cloudflare 的 **SSL/TLS → Overview** 选择 **Full (strict)**，再把提供 DoH 的 DNS 记录切换为 **Proxied**（橙云）。保留 Vercel 域名验证记录。确保 `/.well-known/acme-challenge/*` 的 HTTP 验证不被重定向，并对 `/.well-known/vercel/*` 禁用缓存，方便验证和续证。 [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/) · [Vercel 证书与验证路径](https://vercel.com/docs/security/reverse-proxy#prerequisites)
+3. 打开 Cloudflare 的 **Caching → Cache Rules**，为 DoH 子域名设置 **Cache eligibility → Bypass cache**。如果这个域名还承载其他服务，可以按主机名和实际 DoH 路径精确匹配，同时确保上一步的验证路径也不缓存。应用发出的 `Cache-Control: no-store` 应保留。 [Cloudflare Cache Rules](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
+4. 把[开发与诊断](#开发与诊断)中的 URL 换成这个自定义域名和真实路径，分别测试 GET 和 POST。两种请求都应返回 HTTP 200、`Content-Type: application/dns-message` 和 `Cache-Control: no-store`，不应出现 `CF-Cache-Status: HIT`。如果返回跳转、验证页面或证书错误，先切回 **DNS only** 对照测试。
+
+### 部署自动化状态
+
+Vercel 的 Deploy Button 面向公开源码模板，并支持给部署者提供环境变量填写框。REST API 可在部署前写入项目环境变量，需要部署者的访问令牌或已授权的集成。部署者可以在控制台设置自定义路径。 [Deploy Button](https://vercel.com/docs/deploy-button) · [按钮的变量配置](https://vercel.com/docs/deploy-button/environment-variables) · [Vercel REST API](https://vercel.com/docs/rest-api)
+
+### 使用限制
+
+- Vercel 的平台文档目前说明其入口不支持原生 IPv6。通过 IPv4 访问本服务仍可以查询 AAAA 记录。IPv6 客户端能否接入取决于实际部署入口。 [Vercel IPv6 说明](https://vercel.com/docs/domains/troubleshooting#ipv6-support)
+- 每次查询会调用一次 Function。项目限制 DNS 报文为 65,535 字节，单次函数最长 25 秒。平台还限制 URL 和请求体大小，较大的 DNS 报文应使用 POST。调用、CPU、内存和流量额度以 Vercel 控制台及文档为准。 [函数限制](https://vercel.com/docs/functions/limitations) · [平台限制](https://vercel.com/docs/limits) · [用量与计费](https://vercel.com/docs/functions/usage-and-pricing)
 
 ## 环境变量
 
-使用 `.env.example` 作为模板。线上在 Vercel 项目 Settings → Environment Variables 设置对应部署环境的变量，改动后重新部署。
+首次部署可以不添加任何变量。已有部署若使用 `/kiminohoshi`，继续保留 `DOH_PATH=/kiminohoshi`。线上可在 **Settings → Environment Variables** 编辑，并选择对应的部署环境。**变量变更只对新部署生效，修改后需要到 Deployments 重新部署。** [环境变量](https://vercel.com/docs/environment-variables) · [环境变量模板](.env.example)
 
-| 变量 | 默认值 | 说明 |
+| 变量 | 未设置时 | 用途 |
 | --- | --- | --- |
-| `DOH_PATH` | `/dns-query` | 大小写敏感的绝对路径。模板使用 `/kiminohoshi`，现有部署继续保留 `DOH_PATH=/kiminohoshi`。每段仅允许 ASCII 字母、数字、下划线和连字符。保留 `/api` 及其子路径，路径末尾不加斜线。 |
-| `UPSTREAM_DOH` | `https://cloudflare-dns.com/dns-query` | 主上游的完整 `https://` URL，可覆盖。 |
-| `FALLBACK_DOH` | `https://security.cloudflare-dns.com/dns-query` | 备用上游的完整 `https://` URL，可覆盖。默认备用启用恶意软件过滤，解析策略与主上游不同。 |
-| `UPSTREAM_TIMEOUT_MS` | `3000` | 每次上游尝试的超时，单位毫秒，取 1–10000 的整数。包含连接、读取响应以及可选 ECH 查询的共用时间预算。 |
-| `ENABLE_FALLBACK` | `false` | 设为 `true` 时，主上游超时、网络异常、重定向、HTTP 非 2xx 或响应无效会顺序尝试备用上游一次。 |
-| `ENABLE_TOTAL_ECH` | `false` | 设为 `true` 允许改写清单中的 HTTPS（TYPE 65）查询。 |
-| `TOTAL_ECH_DOMAINS` | 空 | 由管理员验证过 ECH 握手的完整主机名，多个用逗号分隔。精确匹配，域名大小写与尾点不影响匹配。清单为空时透明转发。 |
+| `DOH_PATH` | `/hikari` | 大小写敏感的绝对路径。每段仅允许 ASCII 字母、数字、下划线和连字符。路径末尾不加斜线，保留的 `/api` 命名空间不可用于公开入口。 |
+| `UPSTREAM_DOH` | `https://cloudflare-dns.com/dns-query` | 主上游的完整 HTTPS URL。 |
+| `FALLBACK_DOH` | `https://security.cloudflare-dns.com/dns-query` | 备用上游的完整 HTTPS URL。默认备用会过滤恶意软件域名，解析策略与主上游不同。 |
+| `UPSTREAM_TIMEOUT_MS` | `3000` | 每次上游尝试的时间预算，单位毫秒，取 1–10000 的整数。可选 ECH 探测共用这次尝试的剩余时间。 |
+| `ENABLE_FALLBACK` | `false` | 使用小写 `true` 启用备用上游。允许的值为 `true` 和 `false`。 |
+| `ENABLE_TOTAL_ECH` | `false` | 只有小写 `true` 启用 ECH 注入。 |
+| `TOTAL_ECH_DOMAINS` | 空清单 | 允许尝试注入的完整主机名。留空时不注入。 |
 
-只使用受信任且允许此用途的上游。上游 URL 可带由管理员配置的查询参数，禁止内嵌用户名、密码和 URL 片段。应用从环境变量读取上游地址，客户端查询参数和请求头无法改变它。避免把本服务的主机名或其别名设置成上游，以免形成转发环路。
+未设置的变量使用默认值。通过控制台设置路径、上游或超时时，请填写有效值，避免保存为空字符串。上游 URL 可携带管理员设置的查询参数，禁止内嵌用户名、密码或 URL 片段。避免把服务自身设置为上游。 [Cloudflare 公共及安全过滤解析器](https://developers.cloudflare.com/1.1.1.1/setup/#dns-over-https)
 
-环境变量已显式指定旧上游时，部署会继续使用该地址。启用默认备用前应确认可接受其过滤策略。NXDOMAIN、NOERROR 无数据（包括没有 AAAA）和 SERVFAIL 等合法 DNS 响应均原样返回，不触发上游切换。 [Cloudflare 1.1.1.1 for Families](https://developers.cloudflare.com/1.1.1.1/setup/#dns-over-https)
+## 可选 ECH 与域名清单
 
-## 可选 Total-ECH
+1. 在 Vercel 项目中设定 `ENABLE_TOTAL_ECH=true`。
+2. 在 `TOTAL_ECH_DOMAINS` 中填写主机名，用英文逗号 `,` 分隔。格式示例为 `www.pixiv.net,www.example.com`，其中 `www.example.com` 是占位名称。新增条目无需修改源码。
+3. 保存、重新部署后，先用支持 HTTPS 记录的 DNS 工具查看新站点的 TYPE 65 回复是否含有 `ech`，再用已配置该 DoH 地址的浏览器访问站点。在 Chrome 或 Edge 的开发者工具 **Security** 或 **Privacy and security** 面板里选择站点，检查连接详情是否显示 `Encrypted ClientHello: enabled`。DNS 回包有 `ech` 只说明客户端获得了可尝试的配置，最终以握手结果为准。
 
-DoH 保护 DNS 查询的传输。ECH 保护 TLS 握手中的真实服务器名称。客户端从 HTTPS 记录的 `ech` 参数取得公钥配置，将真实名称放进加密的 ClientHelloInner。Cloudflare 使用 `cloudflare-ech.com` 作为外层公共名称。边缘需要接受该配置，客户端也必须支持 ECH 并验证目标站点的证书。Cloudflare 网段归属只用于校验目标地址，主机名应在实际完成 ECH 握手后再加入清单。 [Cloudflare ECH](https://developers.cloudflare.com/ssl/edge-certificates/ech/) · [RFC 9848 §4](https://www.rfc-editor.org/rfc/rfc9848.html#section-4)
+清单按完整主机名精确匹配。每项两端的空格、字母大小写和一个尾点不影响匹配。`www.pixiv.net` 只匹配自身，`pixiv.net` 及其他子域需分别列出。只填主机名，可以使用 IDN 的 ASCII/Punycode 形式。清单不支持通配符、URL、端口或中文逗号。变量未设置或值为空时保持透明转发。
 
-开启后，应用仅处理清单中的成功 HTTPS 查询。已有 ServiceMode RRset 时保留原有参数，按 SvcParamKey 顺序补入缺失的 ECH。若上游返回带对应 SOA 的普通 NODATA，则可构造一条以原主机名为目标的 HTTPS ServiceMode 记录，TTL 最长 60 秒，并保留 EDNS。NXDOMAIN、AliasMode 或 CNAME 链未解析出终点、DNSSEC 校验或认证否定记录等情况保持原样。 [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460.html) · [RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html)
+注入还要求实际目标的 A/AAAA 地址位于 Cloudflare 公布的网段，并且 ECH 配置有效。网段归属只提供地址证据，浏览器是否能协商 ECH 需要实际验证。已有 ECH 的记录会保留。可安全修改的 ServiceMode 记录会保留原有参数；满足条件的 SOA 支撑 NODATA 可合成 HTTPS ServiceMode 记录，TTL 最长 60 秒。存在 DNSSEC 保护、证据不充分、配置过期或探测失败时会返回原始响应。ECH 配置按有效期短时缓存，最多一小时。 [Cloudflare ECH](https://developers.cloudflare.com/ssl/edge-certificates/ech/) · [Cloudflare 网段](https://www.cloudflare.com/ips/) · [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848.html)
 
-地址检查向返回主响应的同一上游查询实际目标的 A 和 AAAA。要求至少有一个地址，且所有取得的地址均在 Cloudflare 公布的网段内。地址提示冲突或探测失败时保留原始响应。正常的 AAAA NODATA 不影响 IPv4-only 目标。 [Cloudflare IP 网段](https://www.cloudflare.com/ips/)
+## 客户端配置与验收
 
-通过 Cloudflare DoH 查询固定的 `cloudflare-ech.com`，校验并按源 DNS TTL 缓存其 X25519 ECHConfigList，扣除 HTTP Age，最长一小时。合成记录时，实例仅缓存已配置主机名的地址归属验证结论，按上游隔离，最长 60 秒，且不超过 A 和 AAAA 结果的有效期。缓存不保存地址或完整 DNS 报文。改写后 TTL 同时受原记录或 SOA 的 TTL、地址证据和配置剩余有效期约束。辅助查询共用当前上游的剩余超时预算。请求带有 EDNS Client Subnet、配置过期、辅助查询超时或无法安全编码报文时，直接返回原始响应。 [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html) · [Total-ECH 参考实现](https://github.com/RememberOurPromise/Total-ECH)
+以下示例中的 `https://doh.example.net/hikari` 都应替换为可达的实际地址，包括正确的路径。
 
-例如，测试 `www.pixiv.net` 时可将 `ENABLE_TOTAL_ECH` 设为 `true`，并设 `TOTAL_ECH_DOMAINS=www.pixiv.net`。先确认 DoH 返回的 HTTPS 记录含有 `ech`，再用支持 ECH 的客户端访问该主机的 `/cdn-cgi/trace`，核对 `sni=encrypted`。同一个清单项不会匹配 `pixiv.net` 或其他子域。 [Cloudflare trace 文档](https://developers.cloudflare.com/fundamentals/reference/cdn-cgi-endpoint/)
+### Chrome 和 Edge
 
-实测时，通过本地代理完成 GET、POST 和后续 ECH 握手使用了 `UPSTREAM_TIMEOUT_MS=5000`。同一代理下，默认 3000 毫秒有时不足以完成地址探测，此时应用会返回原始回包。
+1. **Chrome** 打开 `chrome://settings/security`，开启 **使用安全 DNS**，选择自定义提供商。
+2. **Edge** 打开 **设置 → 隐私、搜索和服务 → 安全性**，开启 **使用安全 DNS**，选择自定义服务提供商。
+3. 将完整 DoH URL 填进对应浏览器的设置，打开一个未缓存的网站验证解析。测 ECH 时另选清单里已验证的站点，检查上述 DevTools 状态。系统代理或浏览器代理会改变实际解析路径。
 
-## Vercel 配置步骤
-
-以下步骤适用于 Vercel 已确认允许部署的项目。 [Node.js Functions](https://vercel.com/docs/functions/runtimes/node-js) · [路由配置](https://vercel.com/docs/project-configuration/vercel-json#routes)
-
-1. 将此目录作为 Git 仓库根目录导入 Vercel，或设置对应的 Root Directory。选择 **Other** 框架和 Node.js **24.x**，使用默认依赖安装，保持 Build Command 和 Output Directory 的自定义覆盖关闭。
-2. 设置环境变量后部署。使用生产部署分配的 `*.vercel.app` 主机名。若添加自定义域名，在 Settings → Domains 添加域名并按控制台提供的记录配置 DNS，等证书签发后直接使用最终 HTTPS URL。 [自定义域名文档](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
-3. 在终端检查下方 GET 和 curl DoH 示例，并验证 POST。若使用自定义路径，额外检查默认路径、尾斜线和 `/api/doh` 都返回 404。客户端需能直接访问终点 URL，预览部署的登录保护和外部重定向会影响验收。
-
-`vercel.json` 用 `request.path` transform 保留公开路径，将请求内部转到同一个函数，不覆盖查询参数或请求体。Function 比对收到的路径与 `DOH_PATH`，路由也会阻止直接访问 `/api`。自定义路径只用于路由，不构成身份认证。知道地址的人可以调用公开端点。
-
-### ⚠️ Deployment and Security Notice
-
-- The default `/dns-query` endpoint is publicly predictable and may be discovered by automated scanners.
-- A custom endpoint can reduce exposure to generic path-based scans, but does not guarantee protection against network censorship or service blocking.
-- A custom path is not a substitute for authentication or rate limiting.
-
-### Hobby 用量
-
-启用 Fluid compute 时，官方 Hobby 配额包括每月 100 万次 Function 调用、4 CPU 小时及 360 GB 小时的预配内存。平台另有传输配额与 4.5 MB 的 Function 请求和响应体限制，项目自身的 DNS 报文限制为 65535 字节。Vercel CDN 的 URL 上限为 14 KB，客户端或其他中间网络也可能设置更低的上限，大报文应使用 POST。每次查询调用一次函数，基础转发最多尝试两个上游。符合 ECH 条件的查询最多探测四个不同的服务目标，每个目标查询一次 A 和 AAAA；按需再获取一次 ECH 配置。本项目限制单函数执行时间为 25 秒。额度和条款以 Vercel 当前文档为准。 [用量与计费](https://vercel.com/docs/functions/usage-and-pricing) · [函数限制](https://vercel.com/docs/functions/limitations) · [平台限制](https://vercel.com/docs/limits) · [URL 上限](https://vercel.com/docs/errors/url_too_long)
-
-## 客户端
-
-下文以 `https://doh.example.net/dns-query` 为例。替换为实际主机名和 `DOH_PATH`。
-
-### curl
-
-检查 GET 的 HTTP 头并保存原始 DNS 回复。这个请求查询 `example.com` 的 A 记录。
-
-```sh
-curl -fsS -D - "https://doh.example.net/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE" -o answer.bin
-```
-
-也可创建原始查询并检查 POST。Windows PowerShell 使用 `curl.exe`。
-
-```sh
-node -e "require('node:fs').writeFileSync('query.bin',Buffer.from('AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE','base64url'))"
-curl -fsS -D - -H "Content-Type: application/dns-message" --data-binary @query.bin "https://doh.example.net/dns-query" -o answer.bin
-curl -fsS --doh-url "https://doh.example.net/dns-query" "https://example.com/" -o example.html
-```
-
-两种直接查询应返回 HTTP 200、`Content-Type: application/dns-message` 和 `Cache-Control: no-store`。最后一条让 curl 使用该服务解析目标站点。curl 默认通过系统解析 DoH 主机名，也可按需用 `--resolve` 指定实际入口 IP。 [curl 选项文档](https://curl.se/docs/manpage.html#--doh-url)
+**已验证。** 此前在 Windows 11 上，Chrome 和 Edge 分别直接填入项目 DoH 地址，关闭系统代理和 TUN 后访问 `www.pixiv.net`，均报告 ECH 已启用。这是 V0.2 部署的实测结果。 [Chrome 安全 DNS](https://support.google.com/chrome/answer/10468685?co=GENIE.Platform%3DDesktop) · [Edge 安全 DNS](https://support.microsoft.com/en-us/edge/securely-browse-the-web-in-microsoft-edge)
 
 ### Windows 11 原生 DoH
 
-1. 配置前用 `Resolve-DnsName doh.example.net -Type A` 查出部署入口的一个可达 IPv4 地址并记下当前网卡 DNS 配置。
-2. 在管理员 PowerShell 注册该 IP 到 HTTPS 模板的映射。把下例中的文档示例 IP 替换为实际地址。
+1. 打开 **设置 → 网络和 Internet**，选择当前连接，在 **DNS 服务器分配** 旁点击 **编辑**。先记下原设置。
+2. 选择 **手动** 并开启所需的地址族，在 **首选 DNS** 填入解析器入口可达的 IP 地址。如果界面提供 **DNS over HTTPS → 开启（手动模板）**，填写完整 DoH URL，并按需关闭明文回退。保存后再测试。如果界面不提供自定义模板选项，可按 Microsoft 文档先注册 IP 与模板的映射。
+3. 使用由你控制或可稳定访问的入口地址。入口 IP 变化后需更新映射；如果解析失效，可以恢复原 DNS 设置。
 
-```powershell
-Add-DnsClientDohServerAddress -ServerAddress '192.0.2.10' -DohTemplate 'https://doh.example.net/dns-query' -AllowFallbackToUdp $False -AutoUpgrade $True
-```
-
-3. 在 **设置 → 网络和 Internet → 当前网卡 → DNS 服务器分配** 中，将首选 DNS 设为同一个入口 IP，启用加密并关闭明文回退。如果 IP 已存在于 Windows DoH 映射中，用 `Set-DnsClientDohServerAddress` 更新对应条目。验证前用 `Clear-DnsClientCache` 清理缓存，再用 `Resolve-DnsName example.com -Type A` 发起查询。要确认实际传输，可检查该客户端是否只向配置的入口发送 HTTPS DNS 请求。
-
-Windows 的原生配置以 IP 为索引，托管平台调整入口地址后需更新对应配置。IPv6 网卡的 DNS 地址应使用经验证可达且支持 HTTPS 的 IPv6 入口。 [Microsoft DoH 配置说明](https://learn.microsoft.com/en-us/windows-server/networking/dns/doh-client-support)
+**兼容性待验收。** Windows 11 的系统 DNS 客户端可以通过 DoH 发送普通 DNS 查询。该系统客户端到本项目的端到端兼容性尚未单独验证，浏览器也不一定从系统解析路径获得 ECH 配置。在一次仅配置 Windows DoH 的 Pixiv 直连复测中，Chrome 实际使用了明文 UDP DNS。测试浏览器 ECH 时，应在浏览器自身的安全 DNS 设置中填入项目 URL，并检查实际握手。 [Windows 11 排查与模板说明](https://learn.microsoft.com/en-us/windows-server/networking/dns/troubleshoot-dns-over-https-server) · [IP 与模板注册](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh-dnsclient)
 
 ### Android Intra
 
-打开 Intra 设置，在 DNS 服务器选项选择 **Custom server URL**，输入完整的 HTTPS URL。返回主界面打开 Intra，接受 Android 的本地 VPN 权限提示，再用浏览器发起一次新域名查询并检查 Intra 的活动记录。 [Intra 自定义服务器说明](https://github.com/Jigsaw-Code/Intra/issues/514)
+打开 Intra 的 **Settings → Select DNS over HTTPS Server → Custom server URL**，填写完整 DoH URL。返回主界面开启 Intra，接受 Android 本地 VPN 提示。打开一个未缓存的网站，在 Intra 的查询活动中检查解析是否成功。
 
-### Firefox 和 Chromium
+**兼容性待验收。** 尚未在 Android Intra 实机完成端到端验收。Intra 提供 DNS 传输，浏览器的 ECH 协商另行验证。 [Intra 项目](https://github.com/Jigsaw-Code/Intra) · [自定义服务器说明](https://github.com/Jigsaw-Code/Intra/issues/514)
 
-- **Firefox** · 打开 **设置 → 隐私与安全 → DNS over HTTPS → 高级设置**。选择最高保护，选择自定义提供商并填入完整 URL。通过 `about:networking#dns` 检查新查询是否使用 TRR。 [Mozilla 配置文档](https://support.mozilla.org/en-US/kb/dns-over-https)
-- **Chrome / Chromium** · 打开 `chrome://settings/security`，开启 **使用安全 DNS**，选择自定义提供商并填入完整 URL。确认浏览器接受地址后，使用未缓存域名检查实际查询。部分受管设备会锁定此设置。 [Chrome 配置文档](https://support.google.com/chrome/answer/10468685)
+Firefox 可在 **设置 → 隐私与安全 → DNS over HTTPS** 中选择自定义提供商。此客户端也尚未完成端到端验收。 [Mozilla 配置指南](https://support.mozilla.org/en-US/kb/dns-over-https)
 
-## 转发与故障行为
+## 开发与诊断
 
-- 默认逐字节转发 DNS 报文，保留 ID、TTL、标志位、DNSSEC 和 EDNS。应用检查 DNS 头、QR 位、节计数、问题和资源记录的线格式边界，以及名称指针的基本范围。启用 Total-ECH 时，修改范围见上节。
-- 合法的上游 DNS 回复以 HTTP 200 原样返回，包括 NXDOMAIN 和 SERVFAIL。备用切换以 HTTP、网络和报文有效性为依据。
-- 方法或请求不合规时返回 400、405、413 或 415，未知路径返回 404。配置异常返回 500。两次均失败时依据最后一次尝试返回 502 或 504。
-- 应用禁用 HTTP 缓存，不向上游复制客户端 Cookie、Authorization、转发 IP 等请求头，也不记录域名、客户端 IP 或 DNS 报文。上游仍会收到 DNS 报文中的 EDNS 等数据。托管平台和上游可能独立处理访问数据，GET 的查询会出现在 URL 中。
+安装含 npm 的 Node.js 24，然后在项目根目录运行以下命令。
+
+~~~sh
+npm ci
+npm run typecheck
+npm test
+~~~
+
+本地测试模拟上游，覆盖默认配置、GET/POST、DNS 二进制完整性、异常与故障切换、清单精确匹配、ECH 注入和安全回退。已关联开发项目时，可运行 `vercel build` 进行本地构建检查。构建产物本身不执行线上验收。 [Vercel 本地构建](https://vercel.com/docs/cli/build)
+
+第一个命令发出 GET，第二个命令生成相同的二进制查询，第三个命令发出 POST。Windows 请使用 `curl.exe`，并保留引号。
+
+~~~sh
+curl -fsS -D - "https://doh.example.net/hikari?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE" -o answer.bin
+node -e "require('node:fs').writeFileSync('query.bin', Buffer.from('AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE', 'base64url'))"
+curl -fsS -D - -H "Content-Type: application/dns-message" --data-binary "@query.bin" "https://doh.example.net/hikari" -o answer.bin
+~~~
+
+应用返回 `Cache-Control: no-store`，不主动将客户端 IP、Cookie 或 Authorization 转发给上游，也不在应用日志中记录查询域名或 DNS 报文。托管平台和上游有各自的数据处理流程，GET 的 DNS 参数会出现在 URL 中。直接访问 `/api/doh` 会返回 404。参数、方法、大小或媒体类型不合规分别可返回 400、405、413 或 415，配置错误返回 500，上游失败或超时返回 502 或 504。
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+[MIT](LICENSE) · ECH 实现参考 [Total-ECH](https://github.com/RememberOurPromise/Total-ECH)。

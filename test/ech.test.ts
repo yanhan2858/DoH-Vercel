@@ -242,9 +242,46 @@ test("explicitly approved SOA-backed NODATA becomes an HTTPS ServiceMode reply i
   assert.equal(calls.filter(({ url }) => url === bootstrap).length, 1);
 });
 
-test("approval is exact, defaults to empty, and also gates insertion into an existing HTTPS record", async () => {
-  for (const domains of ["", "example", "*.example", "www.site.example"]) {
-    process.env.TOTAL_ECH_DOMAINS = domains;
+test("both exact hostnames in a comma-separated list receive ECH", async () => {
+  process.env.TOTAL_ECH_DOMAINS = " SITE.EXAMPLE., www.site.example ";
+  for (const hostname of ["site.example", "www.site.example"]) {
+    const ask = encodeQuestion(name(hostname), 65);
+    const calls = installUpstream({ mainReply: response(ask, [https()]) });
+    for (const method of ["GET", "POST"] as const) {
+      const packet = readPacket(await request(ask, method));
+      const ech = packet.answers[0].service!.params.get(5);
+      assert.ok(ech);
+      assert.deepEqual(paramValue(packet, ech), validEch());
+    }
+    assert.deepEqual(
+      calls.filter(({ url }) => url === main).map(({ type }) => type),
+      [65, 1, 28, 65, 1, 28],
+    );
+  }
+
+  const unlisted = encodeQuestion(name("other.site.example"), 65);
+  const upstream = response(unlisted, [https()]);
+  const calls = installUpstream({ mainReply: upstream });
+  assert.deepEqual(await request(unlisted), upstream);
+  assert.deepEqual(calls.map(({ type }) => type), [65]);
+});
+
+test("ECH is off when its flag is unset or false, even for a listed hostname", async () => {
+  for (const setting of [undefined, "false"]) {
+    if (setting === undefined) delete process.env.ENABLE_TOTAL_ECH;
+    else process.env.ENABLE_TOTAL_ECH = setting;
+    for (const upstream of [negativeReply(query), response(query, [https()])]) {
+      const calls = installUpstream({ mainReply: upstream });
+      assert.deepEqual(await request(query), upstream);
+      assert.deepEqual(calls.map(({ type }) => type), [65]);
+    }
+  }
+});
+
+test("an empty or nonmatching list gates synthesis and insertion", async () => {
+  for (const domains of [undefined, "", "  ", "example", "*.example", "www.site.example", "site.example，other.example"]) {
+    if (domains === undefined) delete process.env.TOTAL_ECH_DOMAINS;
+    else process.env.TOTAL_ECH_DOMAINS = domains;
     for (const upstream of [negativeReply(query), response(query, [https()])]) {
       const calls = installUpstream({ mainReply: upstream });
       assert.deepEqual(await request(query), upstream);
