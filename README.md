@@ -2,7 +2,7 @@
 
 [English](README_EN.md) · [更新记录](CHANGELOG.md)
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fyanhan2858%2F-DoH-Vercel)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fyanhan2858%2FDoH-Vercel)
 
 DoH-Vercel 是一个轻量级 DNS-over-HTTPS（DoH）转发器，使用 TypeScript 和 Vercel Node.js 24 Functions，运行时零第三方依赖。它支持 [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484.html) 的 GET（Base64URL 参数）与二进制 POST，统一通过 POST 向管理员设置的 HTTPS 上游转发。首次部署无需设置环境变量，默认使用 Cloudflare 公共解析器，入口为 `/hikari`。
 
